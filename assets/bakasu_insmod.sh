@@ -1,12 +1,15 @@
 #!/system/bin/sh
-# Atomic sigoff -> insmod window. Runs under `su` (root).
+# Atomic sigoff -> insmod window. Runs as root - either under `su` (--full-bakasu)
+# or directly on the @dfks init-domain root channel (--no-magisk).
 #
 # The kernel resets sig_enforce to Y within seconds, so the module must be
 # inserted in the same instant sig reads N. Start the sigoff payload in the
 # background with stdout redirected to a file (a pipe wedges the loader),
 # then tight-poll sig_enforce and insmod immediately on N.
 set -u
-WD=/data/local/tmp/dco-exploit
+# $1 = absolute workdir holding the staged artifacts. Default keeps the
+# original hardcoded path so the magisk/su path is unchanged.
+WD=${1:-/data/local/tmp/dco-exploit}
 cd "$WD" || exit 1
 
 echo "[bakasu_insmod] boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
