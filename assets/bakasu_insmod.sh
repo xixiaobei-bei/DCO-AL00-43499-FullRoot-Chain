@@ -2,9 +2,9 @@
 # --full-bakasu post-root step: runs as uid=0 with CAP_SYS_MODULE from the
 # single-run 43499 donor-root chain (gl_preload_root.so). The chain already
 # wrote: selinux enforcing=0, cap_effective, cap_bset, securebits cleared,
-# setresuid(0,0,0) and sig_enforce=0. No DirtyFrag, no Magisk, no second 43499
-# run: lower kptr_restrict so libksud can resolve symbols, then insmod the
-# embedded KernelSU ko immediately in the same root process.
+# setresuid(0,0,0) and sig_enforce=0. No second 43499 run: lower kptr_restrict
+# so libksud can resolve symbols, then insmod the embedded KernelSU ko
+# immediately in the same root process.
 set -u
 WD=${1:-.}
 cd "$WD" || exit 1

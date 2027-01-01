@@ -10,7 +10,7 @@
 # build/dco-exploit is a SELF-CONTAINED ELF: it embeds the 43499 payloads,
 # the single-run root payload, the KernelSU ko loader and helper scripts via
 # assets.S/.incbin, and self-extracts them next to itself at runtime. Deploy
-# ONE file; no external artifacts needed. No DirtyFrag / Magisk artifacts.
+# ONE file; no external artifacts needed.
 
 NDK ?= $(ANDROID_NDK_HOME)
 ifeq ($(NDK),)
@@ -47,7 +47,7 @@ $(OUT)/dco-exploit: src/main.c src/embed.c src/embed.h src/assets.S \
 	$(CC) $(CFLAGS) src/main.c src/embed.c src/assets.S \
 	  $(LDFLAGS) -ldl -pthread -o $@
 	$(STRIP) $@
-	@echo "built $@ (self-contained, 43499-only artifacts embedded)"
+	@echo "built $@ (self-contained, all runtime artifacts embedded)"
 
 clean:
 	rm -rf $(OUT)

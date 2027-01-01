@@ -6,9 +6,8 @@
  * startup (self-extraction), so deployment needs only ONE binary pushed to
  * the device. No external .so / .ko / script files required.
  *
- * Everything here belongs to the pure CVE-2026-43499 chain: write-primitive
- * payloads, the single-run root payload, and the KernelSU ko loader. No
- * DirtyFrag / Magisk artifacts are embedded.
+ * Everything here belongs to the CVE-2026-43499 chain: write-primitive
+ * payloads, the single-run root payload, and the KernelSU ko loader.
  *
  * .incbin paths are relative to the directory make invokes clang from
  * (the repository root). See Makefile target for build/dco-exploit.
