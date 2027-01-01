@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deploy the SELF-CONTAINED dco-exploit binary to the device.
-# build/dco-exploit embeds every runtime artifact (dex/.so/Magisk/scripts)
+# build/dco-exploit embeds every runtime artifact (43499 payloads/KSU ko/scripts)
 # and extracts them into $WORK at startup, so this is the ONLY file to push.
 set -u
 export MSYS_NO_PATHCONV=1   # Git Bash: never rewrite the /data/... adb target

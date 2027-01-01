@@ -1,4 +1,4 @@
-# DCO-43499 — 一键 Root / Permissive / Magisk / KernelSU 利用链
+# DCO-43499 — 一键 Root / Permissive / KernelSU 利用链（纯 43499）
 
 [English](README_en.md)
 
@@ -12,8 +12,9 @@ adb shell chmod +x /data/local/tmp/dco-exploit/dco-exploit
 
 adb shell /data/local/tmp/dco-exploit/dco-exploit --permissive-selinux      # 只关 SELinux
 adb shell /data/local/tmp/dco-exploit/dco-exploit --disable-sig-enforcing   # 只关 sig（建议先 permissive）
-adb shell /data/local/tmp/dco-exploit/dco-exploit --full-magiskd            # 完整链，拉起 Magisk
-adb shell /data/local/tmp/dco-exploit/dco-exploit --full-bakasu             # 完整链 + 加载 BakaSU/KernelSU ko + 停 Magisk
+adb shell /data/local/tmp/dco-exploit/dco-exploit --full-bakasu             # 完整链（纯 43499）：一次 donor-root → uid=0+caps → 关 sig → 加载 BakaSU/KernelSU ko
+adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell              # 单次 43499 直出 root shell（7 walk，不关 sig）
+adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell --disable-sig-enforcing  # 同上，8 walk，同时关 sig（准备加载 KSU 时用）
 ```
 
 二进制首次运行会打印 `[embed] extracted N artifacts to ...`，即自解压完成。之后所有资产都在 `/data/local/tmp/dco-exploit`。
@@ -24,18 +25,14 @@ adb shell /data/local/tmp/dco-exploit/dco-exploit --full-bakasu             # �
 |---|---|---|
 | `--permissive-selinux` | CVE-2026-43499（futex PI 悬垂 waiter UAF） | 把 `selinux_state.enforcing` 写为 0（Permissive） |
 | `--disable-sig-enforcing` | CVE-2026-43499 写原语 | 把内核 `sig_enforce` 写为 0（允许加载未签名 ko） |
-| `--full-magiskd` | 43499 + DirtyFrag + Magisk live | 完整链：关 SELinux → init 域 root → 拉起 Magisk daemon 并授权 shell |
-| `--full-bakasu` | 上述完整链 + 原子 sigoff + libksud insmod | 加载 Magisk 拿 root → 原子关 sig 并立刻 insmod 内嵌 BakaSU/KernelSU ko → `su -c "magisk --stop"` 让 KernelSU 接管 root |
+| `--full-bakasu` | 一次 43499 donor-root 链（8 walk）+ libksud insmod | 同一个 root 进程内完成：permissive + cap_effective + cap_bset + 清 securebits + setresuid(0) + `sig_enforce=0` → 清 `kptr_restrict` → `libksud.so insmod kernelsu_shim_v3.ko` 加载内嵌 BakaSU/KernelSU ko。**不经过 DirtyFrag，不经过 Magisk，不二次触发 43499** |
+| `--root-shell` | 单进程 43499 链（7 walk） | 一次 loader 进程内完成：定位 task（tasks.prev → donor.parent → parent.pid）→ 读 cred → selinux=0 → cap_effective → cap_bset → 清 securebits → 由 fresh donor 自己 setresuid(0) → execve 交互式 root shell（uid=0，保留 CAP_SYS_MODULE/SYS_ADMIN 等 cap）。默认**不关** `sig_enforce`；只有额外加 `--disable-sig-enforcing` 才多写一次 `sig_enforce=0`（8 walk），用于在 root shell 里 `./libksud.so insmod ./kernelsu_shim_v3.ko` 加载 KernelSU。命中是真 5/5 mm_struct（概率性，约 40%–50% 是好匹配）；坏匹配在第一个 walk `pselect ret=0` 时立即中止当前 loader，由外层自动重开新 loader 重试。退出 root shell **不再重启设备**（root 仅本 boot 有效，重启后恢复） |
 
-**`--full-magiskd` / `--full-bakasu` 会忽略 `--permissive-selinux` 和 `--disable-sig-enforcing`**：它们内部已经包含 permissive 步骤，且 sig 只在确有需要时才关，避免重复触发导致异常。它们还是**幂等**的：若 `@dfks` root 通道已存活就跳过 DirtyFrag，若 magiskd 已运行就跳过安装，不会重复触发有 reboot 风险的漏洞。
+**`--full-bakasu` 是纯 43499 完整链**：只跑一次 donor-root 9 槽 payload（不管前面有没有 `--permissive-selinux` / `--disable-sig-enforcing` 都忽略这两个参数，链内已包含 permissive 与 sigoff）。旧版 DirtyFrag/Magisk 链已从二进制移除；`--full-magiskd` / `--no-magisk` 已退休（传入会直接报错并提示改用 `--full-bakasu`）。
 
-### `--full-bakasu` 的原子窗口
+**`--full-bakasu` 的 sigoff→insmod 窗口**：`sig_enforce=0` 是 43499 链的最后一个 walk（slot7），写完后 loader 才唤醒 donor 自己 `setresuid(0)` 并 exec `bakasu_insmod.sh`。脚本先 `echo 0 > /proc/sys/kernel/kptr_restrict`（否则 `/proc/kallsyms` 全 0，libksud 重定位溢出 type 275），然后 brief poll `sig_enforce=N` 并立刻 `./libksud.so insmod ./kernelsu_shim_v3.ko`，验证 `/proc/modules` 与 `libksud.so debug version/info` 后写成功标记 `.bakasu_ok`。成功判定以工作目录下 `.bakasu_ok` 为准。
 
-厂商守护进程会在几秒内把 `sig_enforce` 从 N 复位回 Y。因此内嵌的
-`bakasu_insmod.sh` 在**同一 shell 会话内**：后台跑 `LIO_SIGOFF=1` payload（输出到文件而非管道，避免 loader 卡死），
-tight-poll `sig_enforce`，一旦读到 N 就**立即**用 `libksud.so insmod` 加载 v3 ko，不给复位的时间窗。
-v3 ko 带 `KSU_DCO_KEEP_PERMISSIVE`，加载后 SELinux 保持 permissive，Magisk root 仍然有效；
-最后 `su -c "magisk --stop"` 停掉 magiskd，把 root 交给 KernelSU。
+**`--root-shell`** 是独立模式，会忽略 `--permissive-selinux` / `--full-bakasu`（permissive 是链内固定步骤）；唯一可与它组合的是 `--disable-sig-enforcing`。成功判定以工作目录下 `.root_shell_ok`（内容 `ROOT_SHELL_OK uid=0`）为准；没有 tty 时（如 `adb shell "命令"` 或管道输入）脚本会用普通 `sh` 读 stdin，不打印 tty/job-control 警告。
 
 ## 仓库结构
 
@@ -43,22 +40,17 @@ v3 ko 带 `KSU_DCO_KEEP_PERMISSIVE`，加载后 SELinux 保持 permissive，Magi
 .
 ├── Makefile              # make 一步产出单个自包含 ELF
 ├── README.md / README_en.md
-├── java/
-│   ├── IpsecBridge.java  # 最小 IpSecManager helper（替代 DirtyFrag App）
-│   └── build_dex.sh      # javac + d8 编译 IpsecBridge.dex（跨平台）
 ├── src/
-│   ├── main.c            # 主 CLI：参数解析 + 四个阶段编排
-│   ├── assets.S          # .incbin：把所有资产编进 ELF
+│   ├── main.c            # 主 CLI：参数解析 + 43499 单程链编排
+│   ├── assets.S          # .incbin：把 43499 payload / KSU 加载链 / 脚本编进 ELF
 │   ├── embed.c/.h        # 运行时自解压
-│   ├── xfrm_sa.c/.h      # netlink XFRM 直建（shell 无 CAP_NET_ADMIN，参考/备选）
 │   ├── loader.c          # 43499 preload payload 的 dlopen loader
-│   ├── kgsh4.c           # @dfks init 域 root 通道客户端
-│   └── df/               # DirtyFrag native exploit 源码（审计用）
-├── assets/               # 哈希固定的已验证资产（全部被嵌入）
-│   ├── IpsecBridge.dex, gl_preload*.so, dfroot_stageM3.so
-│   ├── magisk*, busybox, live.sh
-│   ├── kernelsu_shim_v3.ko, libksud.so, bakasu_insmod.sh  # BakaSU/KernelSU 加载链
-│   └── magisk-assets/*.sh  # Magisk boot-patch 脚本（6 个）
+│   ├── xfrm_sa.c/.h      # 历史参考（旧 DirtyFrag 链用，已不参与构建）
+│   ├── kgsh4.c           # 历史参考（旧 @dfks 通道客户端，已不参与构建）
+│   └── df/               # 历史参考（旧 DirtyFrag 源码，已不参与构建）
+├── assets/               # 被嵌入的资产（其它旧 DirtyFrag/Magisk 文件仅留档，不再嵌入）
+│   ├── gl_preload*.so, gl_preload_root.so, root_shell.sh  # 43499 写原语 payload 与 root shell 脚本
+│   └── kernelsu_shim_v3.ko, libksud.so, bakasu_insmod.sh  # BakaSU/KernelSU 加载链
 ├── tools/
 │   ├── deploy.sh         # 只 push 那一个自包含二进制
 │   └── run.sh            # 一键运行（host 侧）
@@ -70,21 +62,20 @@ v3 ko 带 `KSU_DCO_KEEP_PERMISSIVE`，加载后 SELinux 保持 permissive，Magi
 需要 Android NDK（通过 `ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT` 环境变量指定，或 `make NDK=/path/to/ndk`）。目标 `aarch64-linux-android21`。
 
 ```sh
-make                    # → build/dco-exploit（单个自包含 ELF，约 11 MB）
+make                    # → build/dco-exploit（单个自包含 ELF，约 7.4 MB）
 make clean
-make dex                # 可选：重新编译内嵌的 IpsecBridge.dex
-make dfexp-src          # 可选：从源码重建 DirtyFrag payload（审计用）
 ```
 
-`build_dex.sh` 跨平台（Linux/WSL 与 Windows Git Bash 均可），按以下顺序自动定位 `android.jar` 和 `d8.jar`：环境变量 `ANDROID_JAR` / `D8_JAR` → `$ANDROID_HOME` / `$ANDROID_SDK_ROOT` → `$HOME/Android/Sdk`。d8 统一以 `java -cp d8.jar com.android.tools.r8.D8` 调用，两端产出哈希一致。
-
-> `dfexp` 运行时使用哈希固定的 `assets/dfroot_stageM3.so`，不是源码编译产物；后者仅作可审计备选。
+旧版的内嵌 DirtyFrag/Magisk 资产已不再嵌入，二进制里不含 `dfexp` / `IpsecBridge.dex` / `magisk` 等文件。
 
 ## 前置条件 / 已知限制
 
 - 仅支持上述 5.10.136 的具体内核（写目标为静态偏移）。
 - `--disable-sig-enforcing` 单独使用时，若 SELinux 仍为 Enforcing，`sysfs` 读回会被拒绝，无法自动确认成功；建议先执行 `--permissive-selinux`。
-- 43499 落地有概率性；失败重启属已知风险，属主需知悉。
+- 43499 落地有概率性：KernelSnitch 真 5/5 命中约每 6–10 次尝试一次，其中约 40%–50% 是好匹配（其余是 reclaimed 页未就位、首个 walk `pselect ret=0` 的坏匹配，会安全中止并自动重试）。成功所需时间取决于抽中好匹配，通常几十秒到几分钟。
+- `--root-shell` 退出不再触发重启（donor-root 设计：root shell 是 fresh donor 进程自己 exec 的，不改动 loader 的子进程 parent 指针）；root 权限仅在本 boot 有效，SELinux 保持 permissive 直到重启。
+- 日志带 `[毫秒时间戳]` 前缀，`ROOT PROOF` 标签为 `DCO-AL00`；KernelSnitch 阶段已提速（碰撞采样 128→32 次、bruteforce 提前终止，单次尝试耗时约减半）。
+- `--full-magiskd` / `--no-magisk` 已移除（旧 DirtyFrag + Magisk 链）；完整链只走 `--full-bakasu`（43499 → KernelSU）。
 
 ## 致谢与许可
 

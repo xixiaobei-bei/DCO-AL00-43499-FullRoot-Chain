@@ -1,8 +1,8 @@
 /*
  * embed.c - self-extraction of the artifacts linked into this binary by
  * assets.S. This is what makes dco-exploit a single self-contained file:
- * push only this one ELF to the device, it writes dex/.so/magisk/scripts
- * into the workdir itself before running the exploit chain.
+ * push only this one ELF to the device, it writes the 43499 payloads, KSU ko
+ * loader and helper scripts into the workdir itself before running the chain.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -19,25 +19,12 @@
 #define DECL(n) extern const unsigned char n##_start[], n##_end[]
 DECL(a_gl_preload);
 DECL(a_gl_preload_sigoff);
-DECL(a_dfexp);
-DECL(a_ipsec_dex);
+DECL(a_gl_preload_root);
+DECL(a_root_shell_sh);
 DECL(a_loader);
-DECL(a_kgsh4);
-DECL(a_magisk);
-DECL(a_busybox);
-DECL(a_magiskboot);
-DECL(a_magiskinit);
-DECL(a_magiskpolicy);
-DECL(a_live_sh);
 DECL(a_bakasu_ko);
 DECL(a_libksud);
 DECL(a_bakasu_sh);
-DECL(a_ma_addon);
-DECL(a_ma_appfunc);
-DECL(a_ma_bootpatch);
-DECL(a_ma_moduleinst);
-DECL(a_ma_uninstall);
-DECL(a_ma_utilfunc);
 #undef DECL
 
 struct asset {
@@ -51,25 +38,12 @@ struct asset {
 static const struct asset g_assets[] = {
     A("gl_preload.so",        a_gl_preload,        0644),
     A("gl_preload_sigoff.so", a_gl_preload_sigoff, 0644),
-    A("dfexp",                a_dfexp,             0755),
-    A("IpsecBridge.dex",      a_ipsec_dex,         0644),
+    A("gl_preload_root.so",   a_gl_preload_root,   0644),
+    A("root_shell.sh",        a_root_shell_sh,     0755),
     A("loader",               a_loader,            0755),
-    A("kgsh4",                a_kgsh4,             0755),
-    A("magisk",               a_magisk,            0755),
-    A("busybox",              a_busybox,           0755),
-    A("magiskboot",           a_magiskboot,        0755),
-    A("magiskinit",           a_magiskinit,        0755),
-    A("magiskpolicy",         a_magiskpolicy,      0755),
-    A("live.sh",              a_live_sh,           0755),
     A("kernelsu_shim_v3.ko",  a_bakasu_ko,         0644),
     A("libksud.so",           a_libksud,           0755),
     A("bakasu_insmod.sh",     a_bakasu_sh,         0755),
-    A("assets/addon.d.sh",         a_ma_addon,      0755),
-    A("assets/app_functions.sh",   a_ma_appfunc,    0755),
-    A("assets/boot_patch.sh",      a_ma_bootpatch,  0755),
-    A("assets/module_installer.sh",a_ma_moduleinst, 0755),
-    A("assets/uninstaller.sh",     a_ma_uninstall,  0755),
-    A("assets/util_functions.sh",  a_ma_utilfunc,   0755),
 };
 #undef A
 
@@ -99,10 +73,33 @@ static int write_one(const char *workdir, const struct asset *a)
 
     snprintf(path, sizeof(path), "%s/%s", workdir, a->path);
 
-    /* Idempotent: correct size already on disk -> leave it alone. */
+    /* Idempotent ONLY when size AND content match.  A sudden device reboot
+     * right after extraction can leave correct-sized but zero-filled files
+     * (data still in page cache); a size-only check would then skip repair
+     * forever and stage an empty loader.  Compare a checksum of the bytes. */
     if (stat(path, &st) == 0 && (unsigned long)st.st_size == n) {
-        chmod(path, a->mode);
-        return 0;
+        FILE *ef = fopen(path, "rb");
+        int same = 1;
+        if (!ef) {
+            same = 0;
+        } else {
+            unsigned long off = 0;
+            while (off < n) {
+                unsigned char buf[8192];
+                size_t want = (n - off > sizeof(buf)) ? sizeof(buf) : (n - off);
+                if (fread(buf, 1, want, ef) != want ||
+                    memcmp(buf, a->start + off, want) != 0) {
+                    same = 0;
+                    break;
+                }
+                off += want;
+            }
+            fclose(ef);
+        }
+        if (same) {
+            chmod(path, a->mode);
+            return 0;
+        }
     }
 
     /* Ensure parent dir exists (e.g. workdir/assets). */

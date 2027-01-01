@@ -1,4 +1,4 @@
-# DCO-43499 — One-shot Root / Permissive / Magisk / KernelSU exploit chain
+# DCO-43499 — One-shot Root / Permissive / KernelSU exploit chain (43499-only)
 
 [中文](README.md)
 
@@ -12,8 +12,9 @@ adb shell chmod +x /data/local/tmp/dco-exploit/dco-exploit
 
 adb shell /data/local/tmp/dco-exploit/dco-exploit --permissive-selinux      # disable SELinux only
 adb shell /data/local/tmp/dco-exploit/dco-exploit --disable-sig-enforcing   # disable sig only (run permissive first)
-adb shell /data/local/tmp/dco-exploit/dco-exploit --full-magiskd            # full chain, start Magisk
-adb shell /data/local/tmp/dco-exploit/dco-exploit --full-bakasu             # full chain + load BakaSU/KernelSU ko + stop Magisk
+adb shell /data/local/tmp/dco-exploit/dco-exploit --full-bakasu             # full chain (43499 only): one donor-root -> uid=0+caps -> sigoff -> load BakaSU/KernelSU ko
+adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell              # one-shot 43499 chain -> root shell (7 walks, sig untouched)
+adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell --disable-sig-enforcing  # same + also disable sig (8 walks; needed before insmod for KSU)
 ```
 
 On first run the binary prints `[embed] extracted N artifacts to ...`, meaning self-extraction is done. All artifacts then live under `/data/local/tmp/dco-exploit`.
@@ -24,18 +25,14 @@ Four flags provide four capabilities:
 |---|---|---|
 | `--permissive-selinux` | CVE-2026-43499 (futex PI dangling-waiter UAF) | writes `selinux_state.enforcing = 0` (Permissive) |
 | `--disable-sig-enforcing` | CVE-2026-43499 write primitive | writes kernel `sig_enforce = 0` (allow unsigned modules) |
-| `--full-magiskd` | 43499 + DirtyFrag + Magisk live | full chain: disable SELinux -> init-domain root -> start Magisk daemon and grant shell |
-| `--full-bakasu` | full chain above + atomic sigoff + libksud insmod | get root via Magisk -> atomically disable sig and immediately insmod the embedded BakaSU/KernelSU ko -> `su -c "magisk --stop"` to hand root to KernelSU |
+| `--full-bakasu` | one 43499 donor-root chain (8 walks) + libksud insmod | in the same root process: permissive + cap_effective + cap_bset + clear securebits + setresuid(0) + `sig_enforce=0` -> clear `kptr_restrict` -> `libksud.so insmod kernelsu_shim_v3.ko` loads the embedded BakaSU/KernelSU ko. **No DirtyFrag, no Magisk, no second 43499 run** |
+| `--root-shell` | single-process 43499 chain (7 walks) | inside one loader process: locate task (tasks.prev -> donor.parent -> parent.pid) -> read cred -> selinux=0 -> cap_effective -> cap_bset -> clear securebits -> the fresh donor itself setresuid(0) -> execve an interactive root shell (uid=0, keeps CAP_SYS_MODULE/SYS_ADMIN etc.). `sig_enforce` is NOT touched by default; only when `--disable-sig-enforcing` is also passed does it add one `sig_enforce=0` write (8 walks), needed before `./libksud.so insmod ./kernelsu_shim_v3.ko` in the root shell. The 5/5 hit is a genuine mm_struct; it is probabilistic (~40%-50% of hits are good). A bad match aborts the loader right after the first walk shows `pselect ret=0`, and the wrapper starts a fresh loader to retry. Exiting the root shell no longer reboots the device (root is per-boot only; a reboot resets it) |
 
-**`--full-magiskd` / `--full-bakasu` ignore `--permissive-selinux` and `--disable-sig-enforcing`.** They already perform the permissive step internally and only disable sig when actually needed, avoiding anomalies from firing it twice. They are also **idempotent**: they skip DirtyFrag if the `@dfks` root channel is already live, and skip installation if magiskd is already running — never re-triggering the reboot-prone exploit.
+**`--full-bakasu` is the pure 43499 full chain**: it runs one donor-root 9-slot payload (it ignores `--permissive-selinux` / `--disable-sig-enforcing`, since permissive and sigoff are inside the chain). The old DirtyFrag/Magisk chain has been removed from the binary; `--full-magiskd` / `--no-magisk` are retired (passing them errors out and points to `--full-bakasu`).
 
-### The atomic window of `--full-bakasu`
+**The sigoff->insmod window in `--full-bakasu`**: `sig_enforce=0` is the last walk (slot7) of the 43499 chain; only after it does the loader wake the donor, which setresuid(0)s and execs `bakasu_insmod.sh`. The script first lowers `kptr_restrict` (`echo 0 > /proc/sys/kernel/kptr_restrict`; otherwise `/proc/kallsyms` is all zeros and libksud relocation overflows with type 275), then briefly polls `sig_enforce=N` and immediately runs `./libksud.so insmod ./kernelsu_shim_v3.ko`, verifies `/proc/modules` and `libksud.so debug version/info`, and writes the success marker `.bakasu_ok`. Success is indicated by `.bakasu_ok` in the work directory.
 
-The vendor daemon resets `sig_enforce` from N back to Y within seconds. The embedded
-`bakasu_insmod.sh` therefore, **within a single shell session**: runs the `LIO_SIGOFF=1` payload in the background (output to a file rather than a pipe, to avoid the loader stalling),
-tight-polls `sig_enforce`, and the instant it reads N **immediately** loads the v3 ko with `libksud.so insmod`, leaving no window for the reset.
-The v3 ko carries `KSU_DCO_KEEP_PERMISSIVE`, so SELinux stays permissive after loading and Magisk root remains valid;
-finally `su -c "magisk --stop"` stops magiskd and hands root to KernelSU.
+**`--root-shell`** is a standalone mode: it ignores `--permissive-selinux` / `--full-bakasu` (permissive is a fixed step of its chain); the only flag it combines with is `--disable-sig-enforcing`. Success is indicated by `.root_shell_ok` in the work directory (`ROOT_SHELL_OK uid=0`). When stdin is not a tty (e.g. `adb shell "cmd"` or piped input) the root shell script starts a plain `sh` to read stdin, so no tty / job-control warnings are printed.
 
 ## Repository layout
 
@@ -43,22 +40,17 @@ finally `su -c "magisk --stop"` stops magiskd and hands root to KernelSU.
 .
 ├── Makefile              # make produces a single self-contained ELF in one step
 ├── README.md / README_en.md
-├── java/
-│   ├── IpsecBridge.java  # minimal IpSecManager helper (replaces the DirtyFrag app)
-│   └── build_dex.sh      # javac + d8 to compile IpsecBridge.dex (cross-platform)
 ├── src/
-│   ├── main.c            # main CLI: argument parsing + four-stage orchestration
-│   ├── assets.S          # .incbin: links all assets into the ELF
+│   ├── main.c            # main CLI: argument parsing + single-run 43499 chain
+│   ├── assets.S          # .incbin: links 43499 payloads / KSU load chain / scripts into the ELF
 │   ├── embed.c/.h        # runtime self-extraction
-│   ├── xfrm_sa.c/.h      # direct netlink XFRM setup (shell lacks CAP_NET_ADMIN; reference/backup)
 │   ├── loader.c          # dlopen loader for the 43499 preload payload
-│   ├── kgsh4.c           # @dfks init-domain root channel client
-│   └── df/               # DirtyFrag native exploit source (for audit)
-├── assets/               # hash-pinned verified assets (all embedded)
-│   ├── IpsecBridge.dex, gl_preload*.so, dfroot_stageM3.so
-│   ├── magisk*, busybox, live.sh
-│   ├── kernelsu_shim_v3.ko, libksud.so, bakasu_insmod.sh  # BakaSU/KernelSU load chain
-│   └── magisk-assets/*.sh  # Magisk boot-patch scripts (6)
+│   ├── xfrm_sa.c/.h      # historical (old DirtyFrag chain; not built any more)
+│   ├── kgsh4.c           # historical (old @dfks channel client; not built any more)
+│   └── df/               # historical (old DirtyFrag source; not built any more)
+├── assets/               # embedded assets (other legacy DirtyFrag/Magisk files kept on disk only)
+│   ├── gl_preload*.so, gl_preload_root.so, root_shell.sh  # 43499 write payloads and root shell script
+│   └── kernelsu_shim_v3.ko, libksud.so, bakasu_insmod.sh  # BakaSU/KernelSU load chain
 ├── tools/
 │   ├── deploy.sh         # push only that one self-contained binary
 │   └── run.sh            # one-shot runner (host side)
@@ -70,21 +62,20 @@ finally `su -c "magisk --stop"` stops magiskd and hands root to KernelSU.
 Requires the Android NDK (specified via the `ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT` environment variables, or `make NDK=/path/to/ndk`). Target `aarch64-linux-android21`.
 
 ```sh
-make                    # -> build/dco-exploit (single self-contained ELF, ~11 MB)
+make                    # -> build/dco-exploit (single self-contained ELF, ~7.4 MB)
 make clean
-make dex                # optional: rebuild the embedded IpsecBridge.dex
-make dfexp-src          # optional: rebuild DirtyFrag payload from source (for audit)
 ```
 
-`build_dex.sh` is cross-platform (Linux/WSL and Windows Git Bash) and locates `android.jar` and `d8.jar` in this order: environment variables `ANDROID_JAR` / `D8_JAR` -> `$ANDROID_HOME` / `$ANDROID_SDK_ROOT` -> `$HOME/Android/Sdk`. d8 is always invoked as `java -cp d8.jar com.android.tools.r8.D8`; both platforms produce identical hashes.
-
-> `dfexp` uses the hash-pinned `assets/dfroot_stageM3.so` at runtime, not a source-built artifact; the latter is only an auditable alternative.
+Legacy DirtyFrag/Magisk assets are no longer embedded; the binary does not contain `dfexp` / `IpsecBridge.dex` / `magisk` files.
 
 ## Prerequisites / known limitations
 
 - Only the specific 5.10.136 kernel described above is supported (the write targets static offsets).
 - When `--disable-sig-enforcing` is used alone while SELinux is still Enforcing, the `sysfs` readback is denied and success cannot be confirmed automatically; run `--permissive-selinux` first.
-- 43499 landing is probabilistic; a reboot on failure is a known risk the owner must accept.
+- The 43499 primitive is probabilistic: a true KernelSnitch 5/5 hit occurs roughly once every 6-10 attempts, and about 40%-50% of hits are good matches (the rest are bad matches where the reclaimed page did not land; the first walk shows `pselect ret=0` and the loader aborts safely before retrying). Time to success depends on drawing a good match: usually tens of seconds to a few minutes.
+- `--root-shell` exiting no longer triggers a reboot (donor-root design: the root shell is exec'd by the fresh donor process itself and never touches the loader's child parent pointers). Root lives only for the current boot; SELinux stays permissive until reboot.
+- Log lines carry a `[milliseconds]` monotonic timestamp prefix, the `ROOT PROOF` label is `DCO-AL00`, and KernelSnitch is sped up (collision sampling 128->32, early-exit bruteforce; per-attempt time roughly halved).
+- `--full-magiskd` / `--no-magisk` were removed (old DirtyFrag + Magisk chain); the full chain is only `--full-bakasu` (43499 -> KernelSU).
 
 ## Credits & license
 
