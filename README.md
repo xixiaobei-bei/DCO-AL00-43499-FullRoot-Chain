@@ -13,8 +13,8 @@ adb shell chmod +x /data/local/tmp/dco-exploit/dco-exploit
 adb shell /data/local/tmp/dco-exploit/dco-exploit --permissive-selinux      # 只关 SELinux
 adb shell /data/local/tmp/dco-exploit/dco-exploit --disable-sig-enforcing   # 只关 sig（建议先 permissive）
 adb shell /data/local/tmp/dco-exploit/dco-exploit --full-bakasu             # 完整链：一次 donor-root → uid=0+caps → 关 sig → 加载 BakaSU/KernelSU ko
-adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell              # 单次 43499 直出 root shell（8 walk，不关 sig）
-adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell --disable-sig-enforcing  # 同上，9 walk，同时关 sig（准备加载 KSU 时用）
+adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell              # 单次 43499 直出 root shell（4 walk，不关 sig）
+adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell --disable-sig-enforcing  # 同上，4 walk，同时关 sig（准备加载 KSU 时用）
 ```
 
 二进制首次运行会打印 `[embed] extracted N artifacts to ...`，即自解压完成。之后所有资产都在 `/data/local/tmp/dco-exploit`。
@@ -25,12 +25,12 @@ adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell --disable-sig-enf
 |---|---|---|
 | `--permissive-selinux` | CVE-2026-43499（futex PI 悬垂 waiter UAF） | 把 `selinux_state.enforcing` 写为 0（Permissive） |
 | `--disable-sig-enforcing` | CVE-2026-43499 写原语 | 把内核 `sig_enforce` 写为 0（允许加载未签名 ko） |
-| `--full-bakasu` | 一次 43499 donor-root 链（9 walk）+ libksud insmod | 同一个 root 进程内完成：permissive + cap_effective + cap_bset + 清 securebits + setresuid(0) + `sig_enforce=0` → 清 `kptr_restrict` → `libksud.so insmod kernelsu_shim_v3.ko` 加载内嵌 BakaSU/KernelSU ko；最后一个 walk 还原读通道指针 |
-| `--root-shell` | 单进程 43499 链（8 walk） | 一次 loader 进程内完成：定位 task（tasks.prev → donor.parent → parent.pid）→ 读 cred → selinux=0 → cap_effective → cap_bset → 清 securebits → 由 fresh donor 自己 setresuid(0) → execve 交互式 root shell（uid=0，保留 CAP_SYS_MODULE/SYS_ADMIN 等 cap）。默认**不关** `sig_enforce`；只有额外加 `--disable-sig-enforcing` 才多写一次 `sig_enforce=0`（9 walk），用于在 root shell 里 `./libksud.so insmod ./kernelsu_shim_v3.ko` 加载 KernelSU。命中是真 5/5 mm_struct（概率性，约 40%–50% 是好匹配）；坏匹配在第一个 walk `pselect ret=0` 时立即中止当前 loader，由外层自动重开新 loader 重试。root 仅本 boot 有效，重启后恢复 |
+| `--full-bakasu` | 4-walk 43499 链 + 零寄生 sysctl 读写 + libksud insmod | 4 个 walk：selinux=0 → sysctl 表项自指 → 两个 sysctl 表项 mode=0666；随后 loader 进程用 `/proc/sys/vm/user_reserve_kbytes` 与 `/proc/sys/vm/admin_reserve_kbytes` 获得任意内核 8 字节读写：沿 task 链表按 pid 找到 fresh donor → 读 cred → 清 securebits、写 cap_effective/cap_bset → 写 `sig_enforce=0` → 修复表项 → donor setresuid(0) 后 `echo 0 > kptr_restrict` → `libksud.so insmod kernelsu_shim_v3.ko` 加载内嵌 BakaSU/KernelSU ko |
+| `--root-shell` | 4-walk 43499 链 + 零寄生 sysctl 读写 | 同上 4 个 walk 与 sysctl 读写：找到 fresh donor 的 cred 并 patch → donor setresuid(0) → execve 交互式 root shell（uid=0，保留 CAP_SYS_MODULE/SYS_ADMIN 等 cap）。默认**不关** `sig_enforce`；加 `--disable-sig-enforcing` 时在同 4 个 walk 内用 sysctl 写 `sig_enforce=0`（不增加 walk），用于在 root shell 里 `./libksud.so insmod ./kernelsu_shim_v3.ko` 加载 KernelSU。命中是真 5/5 mm_struct（概率性，约 40%–50% 是好匹配）；坏匹配在第一个 walk `pselect ret=0` 时立即中止当前 loader，由外层自动重开新 loader 重试。root 仅本 boot 有效，重启后恢复 |
 
 **`--full-bakasu`** 会忽略 `--permissive-selinux` / `--disable-sig-enforcing`（permissive 与 sigoff 已在链内执行）。
 
-**`--full-bakasu` 的 sigoff→insmod 窗口**：`sig_enforce=0` 写完后，loader 再执行最后一个 walk 把 `sysctl_bootid.data` 还原（读通道不再指向任务结构），随后才唤醒 donor 自己 `setresuid(0)` 并 exec `bakasu_insmod.sh`。脚本先 `echo 0 > /proc/sys/kernel/kptr_restrict`（否则 `/proc/kallsyms` 全 0，libksud 无法解析符号地址），然后 brief poll `sig_enforce=N` 并立刻 `./libksud.so insmod ./kernelsu_shim_v3.ko`，验证 `/proc/modules` 与 `libksud.so debug version/info` 后写成功标记 `.bakasu_ok`。成功判定以工作目录下 `.bakasu_ok` 为准。
+**链的执行过程**：4 个 walk 依次为：`selinux_state.enforcing=0` → `user_reserve_kbytes` 表项的 `data` 指向自身（自指，附带写只落在表项自身的 maxlen/mode 字段上）→ 两个表项的 `mode=0666`。随后 loader（uid 2000）打开这两个 sysctl 文件，通过 `pwrite(A, &B.data)` + `pwrite(A, target)` + `pwrite(B, value)` / `read(B)` 做零寄生的任意内核 8 字节读写：从 `init_task.tasks` 尾部沿 `.prev` 按 pid 找到 donor 的 `task_struct`，读 `cred` 指针，写 `cred+0x24=0`（securebits=0）、`cred+0x38`/`cred+0x40`（cap_effective / cap_bset），写 `sig_enforce=0`（`--full-bakasu`），读取回验后把表项 maxlen/mode 修复回 8/0644，然后发 SIGUSR1 唤醒 donor：donor `setresuid(0,0,0)` 并 exec `bakasu_insmod.sh`。脚本 `echo 0 > /proc/sys/kernel/kptr_restrict`（否则 `/proc/kallsyms` 全 0，libksud 无法解析符号地址），确认 `sig_enforce=N` 后立刻 `./libksud.so insmod ./kernelsu_shim_v3.ko`，验证 `/proc/modules` 与 `libksud.so debug version/info` 后写成功标记 `.bakasu_ok`。成功判定以工作目录下 `.bakasu_ok` 为准。
 
 **`--root-shell`** 是独立模式，会忽略 `--permissive-selinux` / `--full-bakasu`（permissive 是链内固定步骤）；唯一可与它组合的是 `--disable-sig-enforcing`。成功判定以工作目录下 `.root_shell_ok`（内容 `ROOT_SHELL_OK uid=0`）为准；没有 tty 时（如 `adb shell "命令"` 或管道输入）脚本会用普通 `sh` 读 stdin，不打印 tty/job-control 警告。
 
@@ -68,7 +68,7 @@ make clean
 
 - 仅支持上述 5.10.136 的具体内核（写目标为静态偏移）。
 - `--disable-sig-enforcing` 单独使用时，若 SELinux 仍为 Enforcing，`sysfs` 读回会被拒绝，无法自动确认成功；建议先执行 `--permissive-selinux`。
-- 43499 落地有概率性：KernelSnitch 真 5/5 命中约每 6–10 次尝试一次，其中约 40%–50% 是好匹配（其余是 reclaimed 页未就位、首个 walk `pselect ret=0` 的坏匹配，会安全中止并自动重试）。成功所需时间取决于抽中好匹配，通常几十秒到几分钟。
+- 43499 落地有概率性：KernelSnitch 真 5/5 命中约每 6–10 次尝试一次，其中约 40%–50% 是好匹配（其余是 reclaimed 页未就位、首个 walk `pselect ret=0` 的坏匹配，会安全中止并自动重试）。成功所需时间取决于抽中好匹配，通常几十秒到几分钟；锁屏态与解锁态均可运行。
 - `--root-shell` 的 root 权限仅在本 boot 有效，SELinux 保持 permissive 直到重启。
 - 日志带 `[毫秒时间戳]` 前缀，`ROOT PROOF` 标签为 `DCO-AL00`。
 
