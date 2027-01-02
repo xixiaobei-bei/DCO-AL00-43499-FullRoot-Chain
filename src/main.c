@@ -265,7 +265,7 @@ static int run_43499_shell_chain(const char *label, const char *script,
             "LIO_KR_SHELL=%s/%s LIO_KR_READ_CHAN=bootid "
             "LIO_KR_FORK_READ=1 LIO_KR_FORK_FRESH=1 LIO_KR_FORK_WRITE=1 "
             "LIO_KR_FORK_ATTEMPTS=1 LIO_USE_PAYLOAD_LOCK=1 "
-            "LIO_KR_PSELECT_MS=100 LIO_KS_COLLISIONS=6 LIO_KR_LOCK_ROT=1 "
+            "LIO_KR_PSELECT_MS=2000 LIO_KS_COLLISIONS=6 LIO_KR_LOCK_ROT=1 "
             "LIO_KR_FRESH_DONOR=1 LIO_KR_DONOR_ROOT=1 "
             "LIO_KR_CHURN_MS=150 LIO_KR_CHURN_MAX=96 "
             "LIO_KR_DELAY_US=20000 "
@@ -367,7 +367,7 @@ static int run_43499(int want_sigoff)
         snprintf(cmd, sizeof(cmd),
             "cd %s && timeout 400 env LIO_KR_ESCALATE=1 "
             "LIO_USE_PAYLOAD_LOCK=1 LIO_KR_FORK_WRITE=1 "
-            "LIO_KR_FORK_ATTEMPTS=1 LIO_KR_PSELECT_MS=100 "
+            "LIO_KR_FORK_ATTEMPTS=1 LIO_KR_PSELECT_MS=2000 "
             "LIO_KS_COLLISIONS=6 %s "
             "./loader ./%s 2>&1 | tee .log_43499_%d",
             WORKDIR, goal_env, so, try);
