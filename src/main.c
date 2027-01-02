@@ -252,7 +252,7 @@ static int run_43499_shell_chain(const char *label, const char *script,
         }
 
         fprintf(stderr, "[*] %s: attempt %d (env chain %d walks%s)\n",
-                label, try, want_sigoff ? 8 : 7,
+                label, try, want_sigoff ? 9 : 8,
                 want_sigoff ? ", sigoff" : "");
         snprintf(cmd, sizeof(cmd),
             "cd %s && timeout 3600 env "
@@ -269,6 +269,8 @@ static int run_43499_shell_chain(const char *label, const char *script,
             "LIO_KR_FRESH_DONOR=1 LIO_KR_DONOR_ROOT=1 "
             "LIO_KR_CHURN_MS=150 LIO_KR_CHURN_MAX=96 "
             "LIO_KR_DELAY_US=20000 "
+            "LIO_PRE_YIELDS=0 LIO_POST_YIELDS=0 "
+            "LIO_RECLAIM_SENDS=32 LIO_PCP_SENDS=8 "
             "./loader ./gl_preload_root.so 2>&1 | tee %s",
             WORKDIR, g_workdir_abs, marker,
             want_sigoff ? "LIO_REL_SIGOFF=1" : "",
