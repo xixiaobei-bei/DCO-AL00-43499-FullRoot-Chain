@@ -26,7 +26,7 @@ adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell --disable-sig-enf
 | `--permissive-selinux` | CVE-2026-43499（futex PI 悬垂 waiter UAF） | 把 `selinux_state.enforcing` 写为 0（Permissive） |
 | `--disable-sig-enforcing` | CVE-2026-43499 写原语 | 把内核 `sig_enforce` 写为 0（允许加载未签名 ko） |
 | `--full-bakasu` | 一次 43499 donor-root 链（8 walk）+ libksud insmod | 同一个 root 进程内完成：permissive + cap_effective + cap_bset + 清 securebits + setresuid(0) + `sig_enforce=0` → 清 `kptr_restrict` → `libksud.so insmod kernelsu_shim_v3.ko` 加载内嵌 BakaSU/KernelSU ko |
-| `--root-shell` | 单进程 43499 链（7 walk） | 一次 loader 进程内完成：定位 task（tasks.prev → donor.parent → parent.pid）→ 读 cred → selinux=0 → cap_effective → cap_bset → 清 securebits → 由 fresh donor 自己 setresuid(0) → execve 交互式 root shell（uid=0，保留 CAP_SYS_MODULE/SYS_ADMIN 等 cap）。默认**不关** `sig_enforce`；只有额外加 `--disable-sig-enforcing` 才多写一次 `sig_enforce=0`（8 walk），用于在 root shell 里 `./libksud.so insmod ./kernelsu_shim_v3.ko` 加载 KernelSU。命中是真 5/5 mm_struct（概率性，约 40%–50% 是好匹配）；坏匹配在第一个 walk `pselect ret=0` 时立即中止当前 loader，由外层自动重开新 loader 重试。退出 root shell 不会重启设备（root 仅本 boot 有效，重启后恢复） |
+| `--root-shell` | 单进程 43499 链（7 walk） | 一次 loader 进程内完成：定位 task（tasks.prev → donor.parent → parent.pid）→ 读 cred → selinux=0 → cap_effective → cap_bset → 清 securebits → 由 fresh donor 自己 setresuid(0) → execve 交互式 root shell（uid=0，保留 CAP_SYS_MODULE/SYS_ADMIN 等 cap）。默认**不关** `sig_enforce`；只有额外加 `--disable-sig-enforcing` 才多写一次 `sig_enforce=0`（8 walk），用于在 root shell 里 `./libksud.so insmod ./kernelsu_shim_v3.ko` 加载 KernelSU。命中是真 5/5 mm_struct（概率性，约 40%–50% 是好匹配）；坏匹配在第一个 walk `pselect ret=0` 时立即中止当前 loader，由外层自动重开新 loader 重试。root 仅本 boot 有效，重启后恢复 |
 
 **`--full-bakasu`** 会忽略 `--permissive-selinux` / `--disable-sig-enforcing`（permissive 与 sigoff 已在链内执行）。
 
@@ -69,7 +69,7 @@ make clean
 - 仅支持上述 5.10.136 的具体内核（写目标为静态偏移）。
 - `--disable-sig-enforcing` 单独使用时，若 SELinux 仍为 Enforcing，`sysfs` 读回会被拒绝，无法自动确认成功；建议先执行 `--permissive-selinux`。
 - 43499 落地有概率性：KernelSnitch 真 5/5 命中约每 6–10 次尝试一次，其中约 40%–50% 是好匹配（其余是 reclaimed 页未就位、首个 walk `pselect ret=0` 的坏匹配，会安全中止并自动重试）。成功所需时间取决于抽中好匹配，通常几十秒到几分钟。
-- `--root-shell` 退出不会触发重启；root 权限仅在本 boot 有效，SELinux 保持 permissive 直到重启。
+- `--root-shell` 的 root 权限仅在本 boot 有效，SELinux 保持 permissive 直到重启。
 - 日志带 `[毫秒时间戳]` 前缀，`ROOT PROOF` 标签为 `DCO-AL00`。
 
 ## 致谢与许可

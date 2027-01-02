@@ -26,7 +26,7 @@ Four flags provide four capabilities:
 | `--permissive-selinux` | CVE-2026-43499 (futex PI dangling-waiter UAF) | writes `selinux_state.enforcing = 0` (Permissive) |
 | `--disable-sig-enforcing` | CVE-2026-43499 write primitive | writes kernel `sig_enforce = 0` (allow unsigned modules) |
 | `--full-bakasu` | one 43499 donor-root chain (8 walks) + libksud insmod | in the same root process: permissive + cap_effective + cap_bset + clear securebits + setresuid(0) + `sig_enforce=0` -> clear `kptr_restrict` -> `libksud.so insmod kernelsu_shim_v3.ko` loads the embedded BakaSU/KernelSU ko |
-| `--root-shell` | single-process 43499 chain (7 walks) | inside one loader process: locate task (tasks.prev -> donor.parent -> parent.pid) -> read cred -> selinux=0 -> cap_effective -> cap_bset -> clear securebits -> the fresh donor itself setresuid(0) -> execve an interactive root shell (uid=0, keeps CAP_SYS_MODULE/SYS_ADMIN etc.). `sig_enforce` is NOT touched by default; only when `--disable-sig-enforcing` is also passed does it add one `sig_enforce=0` write (8 walks), needed before `./libksud.so insmod ./kernelsu_shim_v3.ko` in the root shell. The 5/5 hit is a genuine mm_struct; it is probabilistic (~40%-50% of hits are good). A bad match aborts the loader right after the first walk shows `pselect ret=0`, and the wrapper starts a fresh loader to retry. Exiting the root shell does not reboot the device (root is per-boot only; a reboot resets it) |
+| `--root-shell` | single-process 43499 chain (7 walks) | inside one loader process: locate task (tasks.prev -> donor.parent -> parent.pid) -> read cred -> selinux=0 -> cap_effective -> cap_bset -> clear securebits -> the fresh donor itself setresuid(0) -> execve an interactive root shell (uid=0, keeps CAP_SYS_MODULE/SYS_ADMIN etc.). `sig_enforce` is NOT touched by default; only when `--disable-sig-enforcing` is also passed does it add one `sig_enforce=0` write (8 walks), needed before `./libksud.so insmod ./kernelsu_shim_v3.ko` in the root shell. The 5/5 hit is a genuine mm_struct; it is probabilistic (~40%-50% of hits are good). A bad match aborts the loader right after the first walk shows `pselect ret=0`, and the wrapper starts a fresh loader to retry. root is per-boot only; a reboot resets it |
 
 **`--full-bakasu`** ignores `--permissive-selinux` / `--disable-sig-enforcing` (permissive and sigoff are already performed in the chain).
 
@@ -69,7 +69,7 @@ make clean
 - Only the specific 5.10.136 kernel described above is supported (the write targets static offsets).
 - When `--disable-sig-enforcing` is used alone while SELinux is still Enforcing, the `sysfs` readback is denied and success cannot be confirmed automatically; run `--permissive-selinux` first.
 - The 43499 primitive is probabilistic: a true KernelSnitch 5/5 hit occurs roughly once every 6-10 attempts, and about 40%-50% of hits are good matches (the rest are bad matches where the reclaimed page did not land; the first walk shows `pselect ret=0` and the loader aborts safely before retrying). Time to success depends on drawing a good match: usually tens of seconds to a few minutes.
-- Exiting `--root-shell` does not trigger a reboot. Root lives only for the current boot; SELinux stays permissive until reboot.
+- `--root-shell` root lives only for the current boot; SELinux stays permissive until reboot.
 - Log lines carry a `[milliseconds]` monotonic timestamp prefix and the `ROOT PROOF` label is `DCO-AL00`.
 
 ## Credits & license
