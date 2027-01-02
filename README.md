@@ -30,7 +30,7 @@ adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell --disable-sig-enf
 
 **`--full-bakasu`** 会忽略 `--permissive-selinux` / `--disable-sig-enforcing`（permissive 与 sigoff 已在链内执行）。
 
-**`--full-bakasu` 的 sigoff→insmod 窗口**：`sig_enforce=0` 是 43499 链的最后一个 walk（slot7），写完后 loader 才唤醒 donor 自己 `setresuid(0)` 并 exec `bakasu_insmod.sh`。脚本先 `echo 0 > /proc/sys/kernel/kptr_restrict`（否则 `/proc/kallsyms` 全 0，libksud 重定位溢出 type 275），然后 brief poll `sig_enforce=N` 并立刻 `./libksud.so insmod ./kernelsu_shim_v3.ko`，验证 `/proc/modules` 与 `libksud.so debug version/info` 后写成功标记 `.bakasu_ok`。成功判定以工作目录下 `.bakasu_ok` 为准。
+**`--full-bakasu` 的 sigoff→insmod 窗口**：`sig_enforce=0` 是 43499 链的最后一个 walk（slot7），写完后 loader 才唤醒 donor 自己 `setresuid(0)` 并 exec `bakasu_insmod.sh`。脚本先 `echo 0 > /proc/sys/kernel/kptr_restrict`（否则 `/proc/kallsyms` 全 0，libksud 无法解析符号地址），然后 brief poll `sig_enforce=N` 并立刻 `./libksud.so insmod ./kernelsu_shim_v3.ko`，验证 `/proc/modules` 与 `libksud.so debug version/info` 后写成功标记 `.bakasu_ok`。成功判定以工作目录下 `.bakasu_ok` 为准。
 
 **`--root-shell`** 是独立模式，会忽略 `--permissive-selinux` / `--full-bakasu`（permissive 是链内固定步骤）；唯一可与它组合的是 `--disable-sig-enforcing`。成功判定以工作目录下 `.root_shell_ok`（内容 `ROOT_SHELL_OK uid=0`）为准；没有 tty 时（如 `adb shell "命令"` 或管道输入）脚本会用普通 `sh` 读 stdin，不打印 tty/job-control 警告。
 
