@@ -13,8 +13,8 @@ adb shell chmod +x /data/local/tmp/dco-exploit/dco-exploit
 adb shell /data/local/tmp/dco-exploit/dco-exploit --permissive-selinux      # 只关 SELinux
 adb shell /data/local/tmp/dco-exploit/dco-exploit --disable-sig-enforcing   # 只关 sig（建议先 permissive）
 adb shell /data/local/tmp/dco-exploit/dco-exploit --full-bakasu             # 完整链：一次 donor-root → uid=0+caps → 关 sig → 加载 BakaSU/KernelSU ko
-adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell              # 单次 43499 直出 root shell（7 walk，不关 sig）
-adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell --disable-sig-enforcing  # 同上，8 walk，同时关 sig（准备加载 KSU 时用）
+adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell              # 单次 43499 直出 root shell（8 walk，不关 sig）
+adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell --disable-sig-enforcing  # 同上，9 walk，同时关 sig（准备加载 KSU 时用）
 ```
 
 二进制首次运行会打印 `[embed] extracted N artifacts to ...`，即自解压完成。之后所有资产都在 `/data/local/tmp/dco-exploit`。
@@ -25,12 +25,12 @@ adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell --disable-sig-enf
 |---|---|---|
 | `--permissive-selinux` | CVE-2026-43499（futex PI 悬垂 waiter UAF） | 把 `selinux_state.enforcing` 写为 0（Permissive） |
 | `--disable-sig-enforcing` | CVE-2026-43499 写原语 | 把内核 `sig_enforce` 写为 0（允许加载未签名 ko） |
-| `--full-bakasu` | 一次 43499 donor-root 链（8 walk）+ libksud insmod | 同一个 root 进程内完成：permissive + cap_effective + cap_bset + 清 securebits + setresuid(0) + `sig_enforce=0` → 清 `kptr_restrict` → `libksud.so insmod kernelsu_shim_v3.ko` 加载内嵌 BakaSU/KernelSU ko |
-| `--root-shell` | 单进程 43499 链（7 walk） | 一次 loader 进程内完成：定位 task（tasks.prev → donor.parent → parent.pid）→ 读 cred → selinux=0 → cap_effective → cap_bset → 清 securebits → 由 fresh donor 自己 setresuid(0) → execve 交互式 root shell（uid=0，保留 CAP_SYS_MODULE/SYS_ADMIN 等 cap）。默认**不关** `sig_enforce`；只有额外加 `--disable-sig-enforcing` 才多写一次 `sig_enforce=0`（8 walk），用于在 root shell 里 `./libksud.so insmod ./kernelsu_shim_v3.ko` 加载 KernelSU。命中是真 5/5 mm_struct（概率性，约 40%–50% 是好匹配）；坏匹配在第一个 walk `pselect ret=0` 时立即中止当前 loader，由外层自动重开新 loader 重试。root 仅本 boot 有效，重启后恢复 |
+| `--full-bakasu` | 一次 43499 donor-root 链（9 walk）+ libksud insmod | 同一个 root 进程内完成：permissive + cap_effective + cap_bset + 清 securebits + setresuid(0) + `sig_enforce=0` → 清 `kptr_restrict` → `libksud.so insmod kernelsu_shim_v3.ko` 加载内嵌 BakaSU/KernelSU ko；最后一个 walk 还原读通道指针 |
+| `--root-shell` | 单进程 43499 链（8 walk） | 一次 loader 进程内完成：定位 task（tasks.prev → donor.parent → parent.pid）→ 读 cred → selinux=0 → cap_effective → cap_bset → 清 securebits → 由 fresh donor 自己 setresuid(0) → execve 交互式 root shell（uid=0，保留 CAP_SYS_MODULE/SYS_ADMIN 等 cap）。默认**不关** `sig_enforce`；只有额外加 `--disable-sig-enforcing` 才多写一次 `sig_enforce=0`（9 walk），用于在 root shell 里 `./libksud.so insmod ./kernelsu_shim_v3.ko` 加载 KernelSU。命中是真 5/5 mm_struct（概率性，约 40%–50% 是好匹配）；坏匹配在第一个 walk `pselect ret=0` 时立即中止当前 loader，由外层自动重开新 loader 重试。root 仅本 boot 有效，重启后恢复 |
 
 **`--full-bakasu`** 会忽略 `--permissive-selinux` / `--disable-sig-enforcing`（permissive 与 sigoff 已在链内执行）。
 
-**`--full-bakasu` 的 sigoff→insmod 窗口**：`sig_enforce=0` 是 43499 链的最后一个 walk（slot7），写完后 loader 才唤醒 donor 自己 `setresuid(0)` 并 exec `bakasu_insmod.sh`。脚本先 `echo 0 > /proc/sys/kernel/kptr_restrict`（否则 `/proc/kallsyms` 全 0，libksud 无法解析符号地址），然后 brief poll `sig_enforce=N` 并立刻 `./libksud.so insmod ./kernelsu_shim_v3.ko`，验证 `/proc/modules` 与 `libksud.so debug version/info` 后写成功标记 `.bakasu_ok`。成功判定以工作目录下 `.bakasu_ok` 为准。
+**`--full-bakasu` 的 sigoff→insmod 窗口**：`sig_enforce=0` 写完后，loader 再执行最后一个 walk 把 `sysctl_bootid.data` 还原（读通道不再指向任务结构），随后才唤醒 donor 自己 `setresuid(0)` 并 exec `bakasu_insmod.sh`。脚本先 `echo 0 > /proc/sys/kernel/kptr_restrict`（否则 `/proc/kallsyms` 全 0，libksud 无法解析符号地址），然后 brief poll `sig_enforce=N` 并立刻 `./libksud.so insmod ./kernelsu_shim_v3.ko`，验证 `/proc/modules` 与 `libksud.so debug version/info` 后写成功标记 `.bakasu_ok`。成功判定以工作目录下 `.bakasu_ok` 为准。
 
 **`--root-shell`** 是独立模式，会忽略 `--permissive-selinux` / `--full-bakasu`（permissive 是链内固定步骤）；唯一可与它组合的是 `--disable-sig-enforcing`。成功判定以工作目录下 `.root_shell_ok`（内容 `ROOT_SHELL_OK uid=0`）为准；没有 tty 时（如 `adb shell "命令"` 或管道输入）脚本会用普通 `sh` 读 stdin，不打印 tty/job-control 警告。
 
