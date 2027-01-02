@@ -1,4 +1,4 @@
-# DCO-43499 — One-shot Root / Permissive / KernelSU exploit chain (43499-only)
+# DCO-43499 — One-shot Root / Permissive / KernelSU exploit chain
 
 [中文](README.md)
 
@@ -12,7 +12,7 @@ adb shell chmod +x /data/local/tmp/dco-exploit/dco-exploit
 
 adb shell /data/local/tmp/dco-exploit/dco-exploit --permissive-selinux      # disable SELinux only
 adb shell /data/local/tmp/dco-exploit/dco-exploit --disable-sig-enforcing   # disable sig only (run permissive first)
-adb shell /data/local/tmp/dco-exploit/dco-exploit --full-bakasu             # full chain (43499 only): one donor-root -> uid=0+caps -> sigoff -> load BakaSU/KernelSU ko
+adb shell /data/local/tmp/dco-exploit/dco-exploit --full-bakasu             # full chain: one donor-root -> uid=0+caps -> sigoff -> load BakaSU/KernelSU ko
 adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell              # one-shot 43499 chain -> root shell (7 walks, sig untouched)
 adb shell /data/local/tmp/dco-exploit/dco-exploit --root-shell --disable-sig-enforcing  # same + also disable sig (8 walks; needed before insmod for KSU)
 ```
@@ -25,10 +25,10 @@ Four flags provide four capabilities:
 |---|---|---|
 | `--permissive-selinux` | CVE-2026-43499 (futex PI dangling-waiter UAF) | writes `selinux_state.enforcing = 0` (Permissive) |
 | `--disable-sig-enforcing` | CVE-2026-43499 write primitive | writes kernel `sig_enforce = 0` (allow unsigned modules) |
-| `--full-bakasu` | one 43499 donor-root chain (8 walks) + libksud insmod | in the same root process: permissive + cap_effective + cap_bset + clear securebits + setresuid(0) + `sig_enforce=0` -> clear `kptr_restrict` -> `libksud.so insmod kernelsu_shim_v3.ko` loads the embedded BakaSU/KernelSU ko; the 43499 payload is not fired a second time |
-| `--root-shell` | single-process 43499 chain (7 walks) | inside one loader process: locate task (tasks.prev -> donor.parent -> parent.pid) -> read cred -> selinux=0 -> cap_effective -> cap_bset -> clear securebits -> the fresh donor itself setresuid(0) -> execve an interactive root shell (uid=0, keeps CAP_SYS_MODULE/SYS_ADMIN etc.). `sig_enforce` is NOT touched by default; only when `--disable-sig-enforcing` is also passed does it add one `sig_enforce=0` write (8 walks), needed before `./libksud.so insmod ./kernelsu_shim_v3.ko` in the root shell. The 5/5 hit is a genuine mm_struct; it is probabilistic (~40%-50% of hits are good). A bad match aborts the loader right after the first walk shows `pselect ret=0`, and the wrapper starts a fresh loader to retry. Exiting the root shell no longer reboots the device (root is per-boot only; a reboot resets it) |
+| `--full-bakasu` | one 43499 donor-root chain (8 walks) + libksud insmod | in the same root process: permissive + cap_effective + cap_bset + clear securebits + setresuid(0) + `sig_enforce=0` -> clear `kptr_restrict` -> `libksud.so insmod kernelsu_shim_v3.ko` loads the embedded BakaSU/KernelSU ko |
+| `--root-shell` | single-process 43499 chain (7 walks) | inside one loader process: locate task (tasks.prev -> donor.parent -> parent.pid) -> read cred -> selinux=0 -> cap_effective -> cap_bset -> clear securebits -> the fresh donor itself setresuid(0) -> execve an interactive root shell (uid=0, keeps CAP_SYS_MODULE/SYS_ADMIN etc.). `sig_enforce` is NOT touched by default; only when `--disable-sig-enforcing` is also passed does it add one `sig_enforce=0` write (8 walks), needed before `./libksud.so insmod ./kernelsu_shim_v3.ko` in the root shell. The 5/5 hit is a genuine mm_struct; it is probabilistic (~40%-50% of hits are good). A bad match aborts the loader right after the first walk shows `pselect ret=0`, and the wrapper starts a fresh loader to retry. Exiting the root shell does not reboot the device (root is per-boot only; a reboot resets it) |
 
-**`--full-bakasu`** runs one donor-root 9-slot payload and ignores `--permissive-selinux` / `--disable-sig-enforcing` (permissive and sigoff are steps inside the chain, so they are not fired twice).
+**`--full-bakasu`** ignores `--permissive-selinux` / `--disable-sig-enforcing` (permissive and sigoff are already performed in the chain).
 
 **The sigoff->insmod window in `--full-bakasu`**: `sig_enforce=0` is the last walk (slot7) of the 43499 chain; only after it does the loader wake the donor, which setresuid(0)s and execs `bakasu_insmod.sh`. The script first lowers `kptr_restrict` (`echo 0 > /proc/sys/kernel/kptr_restrict`; otherwise `/proc/kallsyms` is all zeros and libksud relocation overflows with type 275), then briefly polls `sig_enforce=N` and immediately runs `./libksud.so insmod ./kernelsu_shim_v3.ko`, verifies `/proc/modules` and `libksud.so debug version/info`, and writes the success marker `.bakasu_ok`. Success is indicated by `.bakasu_ok` in the work directory.
 
@@ -44,7 +44,6 @@ Four flags provide four capabilities:
 │   ├── main.c            # main CLI: argument parsing + single-run 43499 chain
 │   ├── assets.S          # .incbin: links 43499 payloads / KSU load chain / scripts into the ELF
 │   ├── embed.c/.h        # runtime self-extraction
-│   ├── loader.c          # dlopen loader for the 43499 preload payload
 │   └── loader.c          # dlopen loader for the 43499 preload payload
 ├── assets/               # embedded assets
 │   ├── gl_preload*.so, gl_preload_root.so, root_shell.sh  # 43499 write payloads and root shell script
@@ -70,8 +69,8 @@ make clean
 - Only the specific 5.10.136 kernel described above is supported (the write targets static offsets).
 - When `--disable-sig-enforcing` is used alone while SELinux is still Enforcing, the `sysfs` readback is denied and success cannot be confirmed automatically; run `--permissive-selinux` first.
 - The 43499 primitive is probabilistic: a true KernelSnitch 5/5 hit occurs roughly once every 6-10 attempts, and about 40%-50% of hits are good matches (the rest are bad matches where the reclaimed page did not land; the first walk shows `pselect ret=0` and the loader aborts safely before retrying). Time to success depends on drawing a good match: usually tens of seconds to a few minutes.
-- `--root-shell` exiting no longer triggers a reboot (donor-root design: the root shell is exec'd by the fresh donor process itself and never touches the loader's child parent pointers). Root lives only for the current boot; SELinux stays permissive until reboot.
-- Log lines carry a `[milliseconds]` monotonic timestamp prefix, the `ROOT PROOF` label is `DCO-AL00`, and KernelSnitch is sped up (collision sampling 128->32, early-exit bruteforce; per-attempt time roughly halved).
+- Exiting `--root-shell` does not trigger a reboot. Root lives only for the current boot; SELinux stays permissive until reboot.
+- Log lines carry a `[milliseconds]` monotonic timestamp prefix and the `ROOT PROOF` label is `DCO-AL00`.
 
 ## Credits & license
 
