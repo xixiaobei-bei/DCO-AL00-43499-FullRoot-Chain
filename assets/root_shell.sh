@@ -15,6 +15,12 @@ else
   echo "tip: sig_enforce is still Y; insmod needs --root-shell --disable-sig-enforcing"
 fi
 if [ -t 0 ]; then
+  # loader stdout/stderr are piped to tee, so fd 1/2 are not a tty here and
+  # mksh would not print a prompt.  Reattach the interactive shell to the
+  # controlling tty (prompt + line editing + job control) when available.
+  if ( : </dev/tty >/dev/tty 2>&1 ) 2>/dev/null; then
+    exec /system/bin/sh -i </dev/tty >/dev/tty 2>&1
+  fi
   exec /system/bin/sh -i
 else
   # no tty (e.g. adb shell "cmd", piped input): plain sh avoids mksh's
